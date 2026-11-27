@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-11-27
+
+Builds against `lattice:plugin-host@0.7.x` (lattice-wit 0.7.1).
 
 ### Build
 - **CI and releases**, as org has them: the component builds from a bare
