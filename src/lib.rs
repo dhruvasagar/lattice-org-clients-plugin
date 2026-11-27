@@ -19,7 +19,7 @@
 lattice_plugin_sdk::manifest!(
     r#"
 id = "org-clients"
-provides = ["config", "events", "modes", "grammar", "picker-source"]
+provides = ["config", "events", "modes", "grammar", "picker-source", "transient-source", "help"]
 requires = ["org"]
 capabilities = ["fs:write:{org-clients.directory|~/org/clients}"]
 default_modes = ["org-clients-mode"]
@@ -36,6 +36,8 @@ wit_bindgen::generate!({
             include lattice:plugin-host/modes-plugin@0.7.0;
             include lattice:plugin-host/grammar-plugin@0.7.0;
             include lattice:plugin-host/picker-source-plugin@0.7.0;
+            include lattice:plugin-host/transient-source-plugin@0.7.0;
+            include lattice:plugin-host/help-plugin@0.7.0;
             import lattice:plugin-host/ui@0.7.0;
         }
     "#,
@@ -48,14 +50,18 @@ mod contributions;
 
 use exports::lattice::plugin_host::grammar_callbacks::Guest as GrammarCallbacks;
 use exports::lattice::plugin_host::picker_source::{CandidatePair, Guest as PickerSource};
+use exports::lattice::plugin_host::transient_source::Guest as TransientSource;
 use lattice::plugin_host::buffer::Document;
+use lattice::plugin_host::help;
+use lattice::plugin_host::modes::{BindingMode, ModeKeymapBinding};
 use lattice::plugin_host::tree_sitter::TreeSnapshot;
 use lattice::plugin_host::types::{
     ActionContext, ActionSpec, ArgValue, Args, CandidateData, CandidateKind, CommandRef,
     ConfirmPayload, EchoLevel, EchoPayload, Effect, ExCommandContext, FileAnchor, MotionContext,
-    MotionResult, OpenBufferPayload, OpenPickerPayload, OpenPromptPayload, OperatorContext,
-    PickerAcceptOutcome, PickerContext, PickerSourceSpec, Range, RawCandidate, RoutingPayload,
-    TextObjectContext, WriteToFilePayload,
+    MotionResult, OpenBufferPayload, OpenPickerPayload, OpenPromptPayload, OpenTransientPayload,
+    OperatorContext, PickerAcceptOutcome, PickerContext, PickerSourceSpec, Range, RawCandidate,
+    RoutingPayload, TextObjectContext, TransientAction, TransientContext, TransientGroup,
+    TransientItem, TransientItemKind, TransientSpec, WriteToFilePayload,
 };
 use lattice::plugin_host::{grammar, host_services, picker_registry};
 
@@ -69,6 +75,9 @@ use lattice_plugin_sdk::shape::{flatten_value, Value, ValueNode};
 
 struct Component;
 
+/// The `<leader>e` menu.
+const MENU: &str = "org-clients-menu";
+
 /// The picker of the clients folder.
 const FIND_PICKER: &str = "org-clients-find";
 
@@ -79,6 +88,7 @@ const FIND: u32 = 3;
 const ARCHIVE: u32 = 4;
 const ARCHIVE_CONFIRMED: u32 = 5;
 const ARCHIVE_FINISH: u32 = 6;
+const OPEN_MENU: u32 = 7;
 
 /// The option-changed handler's id.
 const ON_OPTION_CHANGED: u32 = 1;
@@ -140,6 +150,11 @@ impl Guest for Component {
         };
         for (name, doc, callback) in [
             (
+                "org-clients-menu",
+                "Your clients: find, dashboard, capture, onboard, archive (<leader>e)",
+                OPEN_MENU,
+            ),
+            (
                 "org-clients-onboard",
                 "Add a client: asks for its name, writes its file in the clients folder from \
                  the skeleton and opens it",
@@ -176,6 +191,15 @@ impl Guest for Component {
         }
     }
 
+    fn register_help_topics() {
+        let _ = help::register_topic(
+            "",
+            "Clients: one org file per client, in org's agenda and capture.",
+            include_str!("../doc/org-clients.md"),
+            &["org-clients".to_string()],
+        );
+    }
+
     fn register_picker_sources() {
         picker_registry::register_picker_source(&PickerSourceSpec {
             id: FIND_PICKER.to_string(),
@@ -200,7 +224,12 @@ impl Guest for Component {
             kind: ModeKind::Minor,
             activation_policy: ActivationPolicy::Universal,
             capabilities: ModeCapabilities::empty(),
-            keymap: Vec::new(),
+            // One key for the whole feature, so there is one key to remember.
+            keymap: vec![ModeKeymapBinding {
+                binding_mode: BindingMode::Normal,
+                chord: "<leader>e".to_string(),
+                command: "org-clients-menu".to_string(),
+            }],
             target_language: None,
             options: Vec::new(),
         });
@@ -216,6 +245,12 @@ impl GrammarCallbacks for Component {
     ) -> Result<Vec<Effect>, String> {
         let folder = expanded_folder();
         Ok(match callback {
+            // The menu is built without a buffer, so the buffer's file is
+            // handed over here for its title.
+            OPEN_MENU => vec![Effect::OpenTransient(OpenTransientPayload {
+                source: MENU.to_string(),
+                args: Args::List(doc.path().map(ArgValue::String).into_iter().collect()),
+            })],
             ONBOARD => vec![Effect::OpenPrompt(OpenPromptPayload {
                 prompt: "New client: ".to_string(),
                 initial: String::new(),
@@ -269,6 +304,95 @@ impl GrammarCallbacks for Component {
         _tree: Option<&TreeSnapshot>,
     ) -> Result<Vec<Effect>, String> {
         Err("org-clients: no ex-commands".to_string())
+    }
+}
+
+impl TransientSource for Component {
+    fn id() -> String {
+        MENU.to_string()
+    }
+
+    /// `ctx.args`: the buffer's file, when it has one.
+    fn build(ctx: TransientContext) -> Result<TransientSpec, String> {
+        let folder = expanded_folder();
+        let key = contributions::group_key(&config::get_option("key").unwrap_or_default());
+        let buffer = first_arg(&ctx.args).filter(|p| clients::is_client(&folder, p));
+        Ok(menu(&key, buffer.as_deref(), &folder))
+    }
+}
+
+/// The `<leader>e` menu. The dashboard and capture rows hand over to org's
+/// own chooser, which guesses the client from the buffer and the running
+/// clock, so the guess behaves the same wherever you start.
+fn menu(key: &str, buffer: Option<&str>, folder: &str) -> TransientSpec {
+    let row = |k: &str, label: &str, description: &str, command: &str, args: Args| TransientItem {
+        key: vec![k.to_string()],
+        label: label.to_string(),
+        description: description.to_string(),
+        kind: TransientItemKind::Action(TransientAction {
+            command: command.to_string(),
+            args,
+        }),
+    };
+    let title = match buffer {
+        Some(path) => format!("Clients · {} (this buffer)", clients::label(path)),
+        None => "Clients".to_string(),
+    };
+    TransientSpec {
+        title,
+        groups: vec![
+            TransientGroup {
+                label: "Client".to_string(),
+                items: vec![
+                    row(
+                        "f",
+                        "find client",
+                        "Open a client's file",
+                        "org-clients-find",
+                        Args::None,
+                    ),
+                    row(
+                        "a",
+                        "dashboard",
+                        "One client's agenda: overdue, this week, waiting, next",
+                        "org-agenda-command",
+                        Args::String(key.to_string()),
+                    ),
+                    row(
+                        "c",
+                        "capture…",
+                        "Capture into a client: task, waiting, meeting, decision, note",
+                        "org-capture-menu",
+                        Args::List(vec![ArgValue::String(key.to_string())]),
+                    ),
+                ],
+            },
+            TransientGroup {
+                label: "Manage".to_string(),
+                items: vec![
+                    row(
+                        "o",
+                        "onboard a client",
+                        "Add a client and open its file",
+                        "org-clients-onboard",
+                        Args::None,
+                    ),
+                    row(
+                        "A",
+                        // Without a client buffer, archiving asks which.
+                        if buffer.is_some() {
+                            "archive this client"
+                        } else {
+                            "archive a client…"
+                        },
+                        "Move a client's file into archive/, after asking",
+                        "org-clients-archive",
+                        Args::None,
+                    ),
+                ],
+            },
+        ],
+        footer: Some(format!("in {folder}")),
     }
 }
 

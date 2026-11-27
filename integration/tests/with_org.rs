@@ -36,61 +36,75 @@ fn components() -> Option<(Vec<u8>, Vec<u8>)> {
 /// Org under a manifest of the test's own (its real one asks for grants on
 /// the user's directories), and org-clients under its real, embedded one.
 fn write_plugins(dir: &Path, org: &[u8], clients: &[u8], grant: &Path) {
-    let org_dir = dir.join("org");
-    std::fs::create_dir_all(&org_dir).unwrap();
-    std::fs::write(
-        org_dir.join("plugin.toml"),
-        format!(
-            "id = \"org\"\nprovides = [\"scanned-excerpt-source\", \"multibuffer-view-source\", \
-             \"modes\", \"grammar\", \"language\", \"help\", \"config\", \"media\", \
-             \"picker-source\", \"transient-source\", \"events\"]\n\
-             default_modes = [\"org-todo-mode\", \"org-global-mode\"]\n\
-             capabilities = [\"fs:read:{}\"]\n",
-            grant.display()
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        org_dir.join("component.wasm"),
-        lattice_plugin_host::manifest::without_embedded_manifest(org),
-    )
-    .unwrap();
-    let clients_dir = dir.join("org-clients");
-    std::fs::create_dir_all(&clients_dir).unwrap();
-    // Its real manifest, but with the write grant on the test's directory:
-    // the real one follows `org-clients.directory`, defaulting into the
-    // home directory of whoever runs the suite.
-    let real = lattice_plugin_host::manifest::PluginManifest::from_component_bytes(clients)
+    // Org reads the test's directory; org-clients writes into it. The real
+    // grants follow options that default into the home directory of whoever
+    // runs the suite.
+    install(dir, org, &format!("fs:read:{}", grant.display()));
+    install(dir, clients, &format!("fs:write:{}", grant.display()));
+}
+
+/// The seams this harness's loader wires. Org also ships ones (`theme`,
+/// `signs`, `llm-tools`, …) that need an editor environment it does not build,
+/// and that no test here exercises.
+const WIRED_SEAMS: &[&str] = &[
+    "scanned-excerpt-source",
+    "multibuffer-view-source",
+    "modes",
+    "grammar",
+    "language",
+    "help",
+    "config",
+    "media",
+    "picker-source",
+    "transient-source",
+    "events",
+];
+
+/// Install a plugin under its real manifest with `capability` as its only
+/// grant and only the seams in [`WIRED_SEAMS`]: the embedded manifest is moved
+/// into a `plugin.toml`, so its requirements, modes and exports are what
+/// ships.
+fn install(dir: &Path, component: &[u8], capability: &str) {
+    let real = lattice_plugin_host::manifest::PluginManifest::from_component_bytes(component)
         .expect("the embedded manifest parses")
-        .expect("org-clients embeds its manifest");
-    let list = |items: &[String]| {
+        .expect("the component embeds its manifest");
+    let list = |items: Vec<String>| {
         items
             .iter()
             .map(|i| format!("\"{i}\""))
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let gates = real
+        .mode_gates
+        .iter()
+        .map(|(mode, option)| format!("\"{mode}\" = \"{option}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let plugin_dir = dir.join(&real.id);
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
-        clients_dir.join("plugin.toml"),
+        plugin_dir.join("plugin.toml"),
         format!(
-            "id = \"org-clients\"\nprovides = [{}]\nrequires = [{}]\n\
-             default_modes = [{}]\ncapabilities = [\"fs:write:{}\"]\n",
+            "id = \"{}\"\nprovides = [{}]\nrequires = [{}]\ndefault_modes = [{}]\n\
+             mode_gates = {{ {gates} }}\nexported_commands = [{}]\ncapabilities = [\"{capability}\"]\n",
+            real.id,
             list(
-                &real
-                    .provides
+                real.provides
                     .iter()
                     .map(|p| p.as_str().to_string())
-                    .collect::<Vec<_>>()
+                    .filter(|p| WIRED_SEAMS.contains(&p.as_str()))
+                    .collect()
             ),
-            list(&real.requires),
-            list(&real.default_modes),
-            grant.display()
+            list(real.requires.clone()),
+            list(real.default_modes.clone()),
+            list(real.exported_commands.clone()),
         ),
     )
     .unwrap();
     std::fs::write(
-        clients_dir.join("component.wasm"),
-        lattice_plugin_host::manifest::without_embedded_manifest(clients),
+        plugin_dir.join("component.wasm"),
+        lattice_plugin_host::manifest::without_embedded_manifest(component),
     )
     .unwrap();
 }
@@ -152,6 +166,21 @@ async fn editor_with_both(base: &Path, org: &[u8], clients: &[u8]) -> (Editor, P
         );
     }
     set(&mut editor, &format!("org.directory={}", base.display()));
+    // The default mode is enabled through the bus and reaches buffers already
+    // open on the editor's next tick, as the actor's wake would run it.
+    let mode = lattice_mode::ModeId::new("org-clients-mode");
+    let buffer = editor.active_buffer_id();
+    for _ in 0..settle_budget(200) {
+        editor.run_tick_pending();
+        if editor
+            .active_modes
+            .get(&buffer)
+            .is_some_and(|m| m.is_active(mode))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     (editor, loader)
 }
 
@@ -651,4 +680,117 @@ async fn settled_picker_rows(editor: &mut Editor) -> Vec<String> {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     Vec::new()
+}
+
+/// Press a chord as the renderer does, applying what each key produced.
+async fn press_chord(editor: &mut Editor, keys: &str) {
+    let expanded = editor.keymap.expand_leader(keys);
+    let seq = lattice_protocol::parse_chord_sequence(&expanded).expect("parses");
+    let mut partial = Vec::new();
+    for c in seq {
+        let (_action, out) = editor.dispatch_chord_with_outcome(c, &mut partial);
+        apply(editor, out).await;
+    }
+}
+
+/// `<leader>e` opens the one menu, from any buffer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leader_e_opens_the_clients_menu() {
+    let Some((org, clients)) = components() else {
+        return;
+    };
+    let base = tempfile::tempdir().unwrap();
+    let (mut editor, _loader, _folder) = editor_with_folder(base.path(), &org, &clients).await;
+    press_chord(&mut editor, "<leader>e").await;
+    let (title, rows) = all_menu_rows(&editor);
+    assert_eq!(title, "Clients");
+    let keys: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, vec!["f", "a", "c", "o", "A"]);
+}
+
+/// In a client's file the menu names that client.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_menu_names_this_buffers_client() {
+    let Some((org, clients)) = components() else {
+        return;
+    };
+    let base = tempfile::tempdir().unwrap();
+    let (mut editor, _loader, folder) = editor_with_folder(base.path(), &org, &clients).await;
+    std::fs::create_dir_all(&folder).unwrap();
+    let acme = folder.join("acme.org");
+    std::fs::write(&acme, "#+TITLE: Acme\n").unwrap();
+    let _ = editor.do_edit(Some(acme), false);
+    press_chord(&mut editor, "<leader>e").await;
+    assert_eq!(all_menu_rows(&editor).0, "Clients · acme (this buffer)");
+}
+
+/// The capture row opens org's Client group, so capture behaves the same
+/// from here as from org's own menu.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_capture_row_opens_orgs_client_group() {
+    let Some((org, clients)) = components() else {
+        return;
+    };
+    let base = tempfile::tempdir().unwrap();
+    let (mut editor, _loader, _folder) = editor_with_folder(base.path(), &org, &clients).await;
+    press_chord(&mut editor, "<leader>e").await;
+    press_menu_key(&mut editor, "c").await;
+    let (title, rows) = menu_rows(&editor);
+    assert!(title.starts_with("Capture · Client"), "{title}");
+    assert!(rows.iter().any(|(k, _)| k == "t"), "{rows:?}");
+}
+
+/// The dashboard row asks org for one client's agenda; with no guess, org's
+/// chooser lists the clients.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_dashboard_row_asks_which_client() {
+    let Some((org, clients)) = components() else {
+        return;
+    };
+    let base = tempfile::tempdir().unwrap();
+    let (mut editor, _loader, folder) = editor_with_folder(base.path(), &org, &clients).await;
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("acme.org"), "* TODO A\n").unwrap();
+    std::fs::write(folder.join("globex.org"), "* TODO G\n").unwrap();
+    // Org lists the folder under its own grant, which is the test's base.
+    press_chord(&mut editor, "<leader>e").await;
+    press_menu_key(&mut editor, "a").await;
+    assert_eq!(
+        settled_picker_rows(&mut editor).await,
+        vec!["acme", "globex"]
+    );
+}
+
+/// `:help org-clients` is this plugin's page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_help_page_is_registered() {
+    let Some((org, clients)) = components() else {
+        return;
+    };
+    let base = tempfile::tempdir().unwrap();
+    let (editor, _loader, _folder) = editor_with_folder(base.path(), &org, &clients).await;
+    let topics = editor.help_topics.load();
+    let topic = topics.lookup("org-clients").expect("`:help org-clients`");
+    assert!(
+        topic.body.render().contains("<leader>e"),
+        "the page leads with the key"
+    );
+}
+
+/// Every row of every group of the open menu.
+fn all_menu_rows(editor: &Editor) -> (String, Vec<(String, String)>) {
+    let picker = editor.picker.as_ref().unwrap_or_else(|| {
+        panic!(
+            "a menu is open; editor said: {:?}",
+            editor.last_message.as_ref().map(|m| m.text.clone())
+        )
+    });
+    let spec = picker.transient.as_ref().expect("in transient mode");
+    let rows = spec
+        .groups
+        .iter()
+        .flat_map(|g| g.items.iter())
+        .map(|i| (i.key.concat(), i.label.clone()))
+        .collect();
+    (spec.title.clone(), rows)
 }

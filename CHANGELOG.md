@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- **`<leader>e`, the clients menu.** Find, dashboard, capture, onboard and
+  archive under one key, its title naming this buffer's client. `:help
+  org-clients` is the guide.
 - **`:org-clients-onboard`, `:org-clients-find`, `:org-clients-archive`.**
   Add a client from a name (its file written from a skeleton and opened),
   open one from a picker, and move one into `archive/` after asking. Nothing

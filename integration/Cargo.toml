@@ -23,6 +23,7 @@ lattice-mode = { path = "../../lattice/crates/lattice-mode" }
 lattice-plugin-host = { path = "../../lattice/crates/lattice-plugin-host" }
 lattice-plugin-loader = { path = "../../lattice/crates/lattice-plugin-loader" }
 lattice-multibuffer = { path = "../../lattice/crates/lattice-multibuffer" }
+lattice-protocol = { path = "../../lattice/crates/lattice-protocol" }
 lattice-picker = { path = "../../lattice/crates/lattice-picker" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tempfile = "3"

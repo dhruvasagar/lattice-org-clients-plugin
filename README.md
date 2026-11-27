@@ -28,6 +28,31 @@ them: your own templates and agendas come first, a key you already use keeps
 meaning yours, and `:describe-option org.capture-templates` shows what this
 plugin added.
 
+## The menu
+
+`<leader>e`, from any buffer, is the one key to remember:
+
+```
+Clients · acme (this buffer)
+  f  find client          a  dashboard
+  c  capture…             o  onboard a client
+  A  archive this client
+```
+
+`a` and `c` hand over to org's own dashboard and capture group, so they make
+the same guess (this buffer, then the running clock) and show it the same way.
+`:help org-clients` is the whole guide.
+
+## Keeping undated client tasks out of your own list
+
+Every client task with a date or priority A reaches your agenda. If undated
+ones crowd its Unscheduled section, keep them for the dashboard with one line
+on that section of `org.agenda-sections`:
+
+```toml
+match = "-client"
+```
+
 ## Commands
 
 | command | what it does |
@@ -54,6 +79,12 @@ somewhere else, set `org-clients.directory` too (`~/notes/clients` for
 The plugin's own write access, which onboarding uses, follows
 `org-clients.directory` when lattice loads it, so restart lattice (or
 `:plugin-reload org-clients`) after changing it.
+
+## Installing
+
+Requires the org plugin (`requires = ["org"]`): load both, in any order, from
+`init.rs` or `lattice.toml`. Without org this plugin waits, and `:plugins`
+says what it is waiting for.
 
 ## Building
 
