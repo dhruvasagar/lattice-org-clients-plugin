@@ -23,7 +23,7 @@ provides = ["config", "events", "modes", "grammar", "picker-source", "transient-
 requires = ["org"]
 capabilities = ["fs:write:{org-clients.directory|~/org/clients}"]
 default_modes = ["org-clients-mode"]
-min_lattice = "0.10.3"
+min_lattice = "0.10.6"
 "#
 );
 

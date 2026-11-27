@@ -10,11 +10,11 @@ crate-type = ["cdylib"]
 [dependencies]
 wit-bindgen = "0.58"
 # `manifest!` and the shape types a contributed value is built from.
-lattice-plugin-sdk = "0.7.0"
+lattice-plugin-sdk = "0.7.1"
 
 [build-dependencies]
 # The lattice plugin API, written into `wit/` by build.rs.
-lattice-wit = "0.7.0"
+lattice-wit = "0.7.1"
 
 [profile.release]
 opt-level = "s"
@@ -24,9 +24,3 @@ strip = true
 # `integration/` is its own workspace: it compiles a real editor to load this
 # component beside org, and must not reach the component's own build.
 exclude = ["integration"]
-
-# TEMPORARY, until the plugin API carrying option contributions is published:
-# builds against the local lattice checkout's `lattice-wit`. Removed, with the
-# pin bumped, when that version is on crates.io.
-[patch.crates-io]
-lattice-wit = { path = "../lattice/crates/lattice-wit" }

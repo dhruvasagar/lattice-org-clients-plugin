@@ -8,6 +8,8 @@
   org `main` and fails on a skipped test, and a `vX.Y.Z` tag publishes a
   ready-built release, gated on CI and announced on Discord
   (`scripts/release.sh` cuts it).
+- **Built against plugin API 0.7.1**, from crates.io; needs lattice 0.10.6
+  or later.
 
 ### Added
 - **`<leader>e`, the clients menu.** Find, dashboard, capture, onboard and
