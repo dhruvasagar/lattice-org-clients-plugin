@@ -28,6 +28,18 @@ them: your own templates and agendas come first, a key you already use keeps
 meaning yours, and `:describe-option org.capture-templates` shows what this
 plugin added.
 
+## Commands
+
+| command | what it does |
+|---|---|
+| `:org-clients-onboard` | asks for the client's name and writes its file, `acme-corp.org` for "Acme Corp", with a heading each for Context, Meetings, Tasks, Decisions and Notes, then opens it. An existing client is never overwritten |
+| `:org-clients-find` | picks a client and opens its file; the buffer you are in comes first when it is one |
+| `:org-clients-archive` | asks, then moves this buffer's client (or one you pick) into `archive/`, where the agenda and the pickers no longer see it. Moving it back undoes it |
+
+A client file is an ordinary org file: `#+FILETAGS: :client:` tags every
+heading in it, it uses your own TODO keywords, and its file name is its
+category in the agenda, so renaming the file renames the client.
+
 ## Options
 
 | option | default | what it is |

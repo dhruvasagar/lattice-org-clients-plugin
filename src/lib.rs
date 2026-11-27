@@ -19,7 +19,7 @@
 lattice_plugin_sdk::manifest!(
     r#"
 id = "org-clients"
-provides = ["config", "events", "modes"]
+provides = ["config", "events", "modes", "grammar", "picker-source"]
 requires = ["org"]
 capabilities = ["fs:write:{org-clients.directory|~/org/clients}"]
 default_modes = ["org-clients-mode"]
@@ -34,17 +34,33 @@ wit_bindgen::generate!({
             include lattice:plugin-host/config-plugin@0.7.0;
             include lattice:plugin-host/events-plugin@0.7.0;
             include lattice:plugin-host/modes-plugin@0.7.0;
+            include lattice:plugin-host/grammar-plugin@0.7.0;
+            include lattice:plugin-host/picker-source-plugin@0.7.0;
+            import lattice:plugin-host/ui@0.7.0;
         }
     "#,
     path: "wit",
     generate_all,
 });
 
+mod clients;
 mod contributions;
+
+use exports::lattice::plugin_host::grammar_callbacks::Guest as GrammarCallbacks;
+use exports::lattice::plugin_host::picker_source::{CandidatePair, Guest as PickerSource};
+use lattice::plugin_host::buffer::Document;
+use lattice::plugin_host::tree_sitter::TreeSnapshot;
+use lattice::plugin_host::types::{
+    ActionContext, ActionSpec, ArgValue, Args, CandidateData, CandidateKind, CommandRef,
+    ConfirmPayload, EchoLevel, EchoPayload, Effect, ExCommandContext, FileAnchor, MotionContext,
+    MotionResult, OpenBufferPayload, OpenPickerPayload, OpenPromptPayload, OperatorContext,
+    PickerAcceptOutcome, PickerContext, PickerSourceSpec, Range, RawCandidate, RoutingPayload,
+    TextObjectContext, WriteToFilePayload,
+};
+use lattice::plugin_host::{grammar, host_services, picker_registry};
 
 use lattice::plugin_host::config::{self, OptionType};
 use lattice::plugin_host::events;
-use lattice::plugin_host::logging;
 use lattice::plugin_host::modes::{
     self, ActivationPolicy, ModeCapabilities, ModeDeclaration, ModeKind,
 };
@@ -52,6 +68,17 @@ use lattice::plugin_host::types::{EventFilter, EventKind};
 use lattice_plugin_sdk::shape::{flatten_value, Value, ValueNode};
 
 struct Component;
+
+/// The picker of the clients folder.
+const FIND_PICKER: &str = "org-clients-find";
+
+// Action callbacks.
+const ONBOARD: u32 = 1;
+const ONBOARD_SUBMIT: u32 = 2;
+const FIND: u32 = 3;
+const ARCHIVE: u32 = 4;
+const ARCHIVE_CONFIRMED: u32 = 5;
+const ARCHIVE_FINISH: u32 = 6;
 
 /// The option-changed handler's id.
 const ON_OPTION_CHANGED: u32 = 1;
@@ -107,6 +134,64 @@ impl Guest for Component {
 
     fn on_wake(_id: u32) {}
 
+    fn register_grammar() {
+        let spec = || ActionSpec {
+            args_schema: Vec::new(),
+        };
+        for (name, doc, callback) in [
+            (
+                "org-clients-onboard",
+                "Add a client: asks for its name, writes its file in the clients folder from \
+                 the skeleton and opens it",
+                ONBOARD,
+            ),
+            (
+                "org-clients-onboard-submit",
+                "Write the new client's file (fired by the onboarding prompt)",
+                ONBOARD_SUBMIT,
+            ),
+            (
+                "org-clients-find",
+                "Open a client's file, picked from the clients folder",
+                FIND,
+            ),
+            (
+                "org-clients-archive",
+                "Move a client's file into the folder's archive/, after asking: this \
+                 buffer's client, or one picked",
+                ARCHIVE,
+            ),
+            (
+                "org-clients-archive-confirmed",
+                "Archive the client file given (fired by the archive question)",
+                ARCHIVE_CONFIRMED,
+            ),
+            (
+                "org-clients-archive-finish",
+                "Remove a client's file once its archived copy is on disk (fired by archiving)",
+                ARCHIVE_FINISH,
+            ),
+        ] {
+            grammar::register_action(name, doc, &spec(), callback);
+        }
+    }
+
+    fn register_picker_sources() {
+        picker_registry::register_picker_source(&PickerSourceSpec {
+            id: FIND_PICKER.to_string(),
+            doc: "Your clients: the .org files in org-clients.directory".to_string(),
+            args_schema: Vec::new(),
+            args_hint: String::new(),
+            // The folder does not change while the picker is open, and a walk
+            // per keystroke would be on the typing path.
+            live: false,
+            rooted: false,
+            delete_command: None,
+            // A new client needs its skeleton, which onboarding writes.
+            create_label: None,
+        });
+    }
+
     fn register_modes() {
         // The unit a user turns on and off; the commands and the menu key
         // hang off it.
@@ -122,6 +207,340 @@ impl Guest for Component {
     }
 }
 
+impl GrammarCallbacks for Component {
+    fn apply_action(
+        callback: u32,
+        ctx: ActionContext,
+        doc: &Document,
+        _tree: Option<&TreeSnapshot>,
+    ) -> Result<Vec<Effect>, String> {
+        let folder = expanded_folder();
+        Ok(match callback {
+            ONBOARD => vec![Effect::OpenPrompt(OpenPromptPayload {
+                prompt: "New client: ".to_string(),
+                initial: String::new(),
+                on_submit_action: "org-clients-onboard-submit".to_string(),
+                buffer_name: None,
+            })],
+            ONBOARD_SUBMIT => onboard(&folder, &first_arg(&ctx.args).unwrap_or_default()),
+            FIND => vec![find_picker(doc.path(), None)],
+            ARCHIVE => archive(&folder, first_arg(&ctx.args), doc.path()),
+            ARCHIVE_CONFIRMED => archive_confirmed(&folder, first_arg(&ctx.args)),
+            ARCHIVE_FINISH => archive_finish(&folder, &strings(&ctx.args), doc.path()),
+            other => return Err(format!("org-clients: unknown action {other}")),
+        })
+    }
+
+    fn apply_motion(
+        _callback: u32,
+        _ctx: MotionContext,
+        _doc: &Document,
+        _tree: Option<&TreeSnapshot>,
+    ) -> Result<MotionResult, String> {
+        Err("org-clients: no motions".to_string())
+    }
+
+    fn apply_operator(
+        _callback: u32,
+        _ctx: OperatorContext,
+        _doc: &Document,
+        _tree: Option<&TreeSnapshot>,
+    ) -> Result<Vec<Effect>, String> {
+        Err("org-clients: no operators".to_string())
+    }
+
+    fn apply_text_object(
+        _callback: u32,
+        _ctx: TextObjectContext,
+        _doc: &Document,
+        _tree: Option<&TreeSnapshot>,
+    ) -> Result<Range, String> {
+        Err("org-clients: no text objects".to_string())
+    }
+
+    fn parse_ex_args(_callback: u32, _rest: String, _bang: bool) -> Result<Args, String> {
+        Err("org-clients: no ex-commands".to_string())
+    }
+
+    fn apply_ex_command(
+        _callback: u32,
+        _ctx: ExCommandContext,
+        _doc: &Document,
+        _tree: Option<&TreeSnapshot>,
+    ) -> Result<Vec<Effect>, String> {
+        Err("org-clients: no ex-commands".to_string())
+    }
+}
+
+impl PickerSource for Component {
+    /// `args`: the guess to put first, then the command to run with the
+    /// picked path (none: open the file).
+    fn init(
+        _source: String,
+        _ctx: PickerContext,
+        args: Vec<String>,
+    ) -> Result<Vec<CandidatePair>, String> {
+        let folder = expanded_folder();
+        let walked = host_services::walk(&folder)
+            .map_err(|e| format!("org-clients: cannot list {folder}: {e}"))?;
+        let guess = args.first().filter(|g| !g.is_empty()).map(String::as_str);
+        let files = clients::clients(&folder, walked, guess);
+        if files.is_empty() {
+            return Err(format!(
+                "org-clients: no clients in {folder} yet; `:org-clients-onboard` adds one"
+            ));
+        }
+        let command = args.get(1).filter(|c| !c.is_empty()).cloned();
+        Ok(files
+            .into_iter()
+            .map(|path| {
+                let label = clients::label(&path).to_string();
+                let routing = match &command {
+                    Some(id) => RoutingPayload::InvokeCommand(CommandRef {
+                        id: id.clone(),
+                        args: Args::List(vec![ArgValue::String(path.clone())]),
+                    }),
+                    None => RoutingPayload::OpenFile(path.clone()),
+                };
+                CandidatePair {
+                    candidate: RawCandidate {
+                        insert_text: None,
+                        text: label.clone(),
+                        display: label,
+                        source: Some(FIND_PICKER.to_string()),
+                        kind: CandidateKind::Plain,
+                        data: CandidateData::Plain,
+                        annotations: Vec::new(),
+                        display_spans: Vec::new(),
+                    },
+                    routing,
+                }
+            })
+            .collect())
+    }
+
+    fn accept(
+        _source: String,
+        _ctx: PickerContext,
+        routing: RoutingPayload,
+    ) -> Result<PickerAcceptOutcome, String> {
+        match routing {
+            RoutingPayload::OpenFile(path) => Ok(PickerAcceptOutcome::OpenFile(path)),
+            RoutingPayload::InvokeCommand(cmd) => Ok(PickerAcceptOutcome::InvokeCommand(cmd)),
+            _ => Err("org-clients: the picker got a row it did not make".to_string()),
+        }
+    }
+}
+
+/// The picker of the clients folder, with `buffer`'s file first when it is
+/// a client; picking runs `command` with the path, or opens it.
+fn find_picker(buffer: Option<String>, command: Option<&str>) -> Effect {
+    Effect::OpenPicker(OpenPickerPayload {
+        source: FIND_PICKER.to_string(),
+        args: vec![
+            buffer.unwrap_or_default(),
+            command.unwrap_or_default().to_string(),
+        ],
+        root: None,
+        fill_action: None,
+        query: None,
+    })
+}
+
+/// Write the client called `name` from the skeleton and open it. An existing
+/// file is never overwritten: the refusal names it.
+fn onboard(folder: &str, name: &str) -> Vec<Effect> {
+    let Some(slug) = clients::slug(name) else {
+        return echo(EchoLevel::Warn, "org-clients: a client needs a name");
+    };
+    let path = clients::path_for(folder, &slug);
+    if host_services::read_file(&path).is_ok() {
+        return echo(
+            EchoLevel::Warn,
+            &format!("org-clients: `{slug}.org` already exists in {folder}; `:org-clients-find` opens it"),
+        );
+    }
+    vec![
+        Effect::WriteToFile(WriteToFilePayload {
+            path: path.clone(),
+            anchor: FileAnchor::End,
+            text: clients::skeleton(name),
+            cut: None,
+            // The folder is this plugin's layout, so its first client may
+            // create it.
+            create_parents: true,
+            save: true,
+        }),
+        Effect::OpenBuffer(OpenBufferPayload {
+            path: Some(path),
+            force: false,
+        }),
+    ]
+}
+
+/// Ask before archiving: the client named in `arg`, else this buffer's,
+/// else one picked.
+fn archive(folder: &str, arg: Option<String>, buffer: Option<String>) -> Vec<Effect> {
+    let target = arg
+        .filter(|p| !p.is_empty())
+        .or_else(|| buffer.clone().filter(|p| clients::is_client(folder, p)));
+    let Some(path) = target else {
+        return vec![find_picker(buffer, Some("org-clients-archive"))];
+    };
+    if !clients::is_client(folder, &path) {
+        return echo(
+            EchoLevel::Warn,
+            &format!("org-clients: `{path}` is not a client in {folder}"),
+        );
+    }
+    let name = clients::label(&path).to_string();
+    vec![Effect::Confirm(ConfirmPayload {
+        prompt: format!(
+            "Archive client `{name}`? Its file moves to archive/ and its tasks leave the agenda"
+        ),
+        yes_action: "org-clients-archive-confirmed".to_string(),
+        no_action: None,
+        args: Args::List(vec![ArgValue::String(path)]),
+    })]
+}
+
+/// Copy the client's file into `archive/`, then remove the original once
+/// the copy is on disk. Never overwrites an archived file of the same name.
+fn archive_confirmed(folder: &str, path: Option<String>) -> Vec<Effect> {
+    let Some(path) = path else {
+        return echo(EchoLevel::Warn, "org-clients: archive which client?");
+    };
+    let Some(dest) = clients::archive_path(folder, &path) else {
+        return echo(
+            EchoLevel::Warn,
+            &format!("org-clients: `{path}` is not a client in {folder}"),
+        );
+    };
+    if host_services::read_file(&dest).is_ok() {
+        return echo(
+            EchoLevel::Warn,
+            &format!("org-clients: `{dest}` already exists; rename one of them first"),
+        );
+    }
+    let text = match host_services::read_file(&path) {
+        Ok(text) => text,
+        Err(e) => {
+            return echo(
+                EchoLevel::Error,
+                &format!("org-clients: cannot read `{path}`: {e}"),
+            )
+        }
+    };
+    // Rewriting the file's own bytes is refused while it is open with unsaved
+    // changes, naming the buffer. Archiving from disk would otherwise leave
+    // those edits in a buffer whose file is gone, and saving it would bring
+    // the client back.
+    if let Err(e) = host_services::write_file(&path, &text) {
+        return echo(
+            EchoLevel::Warn,
+            &format!("org-clients: not archived, save it first: {e}"),
+        );
+    }
+    vec![
+        Effect::WriteToFile(WriteToFilePayload {
+            path: dest.clone(),
+            anchor: FileAnchor::End,
+            text,
+            cut: None,
+            create_parents: true,
+            save: true,
+        }),
+        // Runs only once the copy has landed: a failed write stops the rest
+        // of the action's effects.
+        Effect::InvokeCommand(CommandRef {
+            id: "org-clients-archive-finish".to_string(),
+            args: Args::List(vec![ArgValue::String(path), ArgValue::String(dest)]),
+        }),
+    ]
+}
+
+/// Remove the original, but only when the archived copy holds the same
+/// text, so nothing is lost if the copy did not land whole.
+fn archive_finish(folder: &str, args: &[String], buffer: Option<String>) -> Vec<Effect> {
+    let [path, dest] = args else {
+        return echo(
+            EchoLevel::Warn,
+            "org-clients: archive-finish takes the file and its copy",
+        );
+    };
+    if clients::archive_path(folder, path).as_deref() != Some(dest.as_str()) {
+        return echo(
+            EchoLevel::Warn,
+            &format!("org-clients: `{dest}` is not where `{path}` archives to"),
+        );
+    }
+    match (
+        host_services::read_file(path),
+        host_services::read_file(dest),
+    ) {
+        (Ok(original), Ok(copy)) if original.trim_end() == copy.trim_end() => {}
+        _ => {
+            return echo(
+                EchoLevel::Error,
+                &format!("org-clients: `{dest}` does not match `{path}`, so both are kept"),
+            )
+        }
+    }
+    if let Err(e) = host_services::delete_file(path) {
+        return echo(
+            EchoLevel::Error,
+            &format!("org-clients: archived to `{dest}`, but `{path}` stays: {e}"),
+        );
+    }
+    let mut effects = Vec::new();
+    // The buffer you archived from would otherwise point at a file that is
+    // gone.
+    if buffer.as_deref() == Some(path.as_str()) {
+        effects.push(Effect::BufferDelete(false));
+    }
+    effects.extend(echo(
+        EchoLevel::Info,
+        &format!("org-clients: archived `{}`", clients::label(path)),
+    ));
+    effects
+}
+
+fn echo(level: EchoLevel, text: &str) -> Vec<Effect> {
+    vec![Effect::Echo(EchoPayload {
+        level,
+        text: text.to_string(),
+    })]
+}
+
+/// An action's string arguments.
+fn strings(args: &Args) -> Vec<String> {
+    match args {
+        Args::String(s) => vec![s.clone()],
+        Args::List(items) => items
+            .iter()
+            .filter_map(|v| match v {
+                ArgValue::String(s) | ArgValue::Raw(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn first_arg(args: &Args) -> Option<String> {
+    strings(args).into_iter().next()
+}
+
+/// The clients folder with `~` expanded, for comparing against and writing
+/// to real paths.
+fn expanded_folder() -> String {
+    let folder = contributions::folder(&config::get_option("directory").unwrap_or_default());
+    match (folder.strip_prefix('~'), home()) {
+        (Some(rest), Some(home)) => format!("{}{rest}", home.trim_end_matches('/')),
+        _ => folder,
+    }
+}
+
 /// Make (or remake, in place) the three contributions from the current
 /// options. A refusal is logged and the rest still made: one option org
 /// does not accept must not cost the other two.
@@ -132,7 +551,7 @@ fn contribute() {
         &config::get_option("org.directory").unwrap_or_else(|| "~/org".to_string()),
         home().as_deref(),
     ) {
-        logging::log(logging::Level::Warn, "org-clients", &why);
+        notify(EchoLevel::Warn, format!("org-clients: {why}"));
     }
     let key = contributions::group_key(&config::get_option("key").unwrap_or_default());
     for (option, value) in [
@@ -147,13 +566,24 @@ fn contribute() {
         ),
     ] {
         if !config::contribute_option(option, Some(&to_wit(&value))) {
-            logging::log(
-                logging::Level::Warn,
-                "org-clients",
-                &format!("org refused the contribution to `{option}`"),
+            notify(
+                EchoLevel::Warn,
+                format!("org-clients: org refused the contribution to `{option}`"),
             );
         }
     }
+}
+
+/// Tell the user about something that happened away from any command.
+///
+/// `ui::notify`, not `logging`: the component is also instantiated for the
+/// grammar seam, whose linker has no `logging` (it keeps logging off the
+/// keystroke path), and an import that is called must be on every linker.
+fn notify(level: EchoLevel, message: String) {
+    lattice::plugin_host::ui::notify(&lattice::plugin_host::types::UiNotification {
+        level,
+        message,
+    });
 }
 
 /// The home directory, for comparing `~` paths.

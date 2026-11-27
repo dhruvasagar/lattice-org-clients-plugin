@@ -57,7 +57,42 @@ fn write_plugins(dir: &Path, org: &[u8], clients: &[u8], grant: &Path) {
     .unwrap();
     let clients_dir = dir.join("org-clients");
     std::fs::create_dir_all(&clients_dir).unwrap();
-    std::fs::write(clients_dir.join("component.wasm"), clients).unwrap();
+    // Its real manifest, but with the write grant on the test's directory:
+    // the real one follows `org-clients.directory`, defaulting into the
+    // home directory of whoever runs the suite.
+    let real = lattice_plugin_host::manifest::PluginManifest::from_component_bytes(clients)
+        .expect("the embedded manifest parses")
+        .expect("org-clients embeds its manifest");
+    let list = |items: &[String]| {
+        items
+            .iter()
+            .map(|i| format!("\"{i}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    std::fs::write(
+        clients_dir.join("plugin.toml"),
+        format!(
+            "id = \"org-clients\"\nprovides = [{}]\nrequires = [{}]\n\
+             default_modes = [{}]\ncapabilities = [\"fs:write:{}\"]\n",
+            list(
+                &real
+                    .provides
+                    .iter()
+                    .map(|p| p.as_str().to_string())
+                    .collect::<Vec<_>>()
+            ),
+            list(&real.requires),
+            list(&real.default_modes),
+            grant.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        clients_dir.join("component.wasm"),
+        lattice_plugin_host::manifest::without_embedded_manifest(clients),
+    )
+    .unwrap();
 }
 
 fn loader_over_editor(editor: &Editor, base: &Path) -> PluginLoader {
@@ -172,17 +207,29 @@ async fn press_menu_key(editor: &mut Editor, key: &str) {
     apply(editor, out).await;
 }
 
-/// Apply what a dispatch produced, the renderer-side effects included, and
-/// wait for a menu whose build is still in flight to seat.
+/// Do the renderer's part of what a dispatch produced (the editor already
+/// applied the rest), and wait for a menu whose build is in flight to seat.
 async fn apply(editor: &mut Editor, out: lattice_host::dispatch::DispatchOutcome) {
     for effect in out.effects {
         match effect {
             lattice_grammar::Effect::OpenTransient { source, args } => {
                 editor.open_named_transient(source, args);
             }
-            other => {
-                editor.handle_effect(other);
+            lattice_grammar::Effect::OpenPicker { source, args, .. } => {
+                let _ = editor.open_picker(source, args);
             }
+            lattice_grammar::Effect::OpenPrompt {
+                prompt,
+                initial,
+                on_submit_action,
+                buffer_name,
+            } => {
+                editor.open_prompt_line(prompt, initial, on_submit_action, buffer_name);
+            }
+            lattice_grammar::Effect::OpenBuffer { path, force } => {
+                let _ = editor.do_edit(path, force);
+            }
+            _ => {}
         }
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -385,4 +432,223 @@ async fn without_org_it_does_not_load_and_says_why() {
         editor.config.contributions("org.agenda-files").is_empty(),
         "nothing was contributed"
     );
+}
+
+/// An editor with both loaded and the clients folder at `<base>/clients`.
+async fn editor_with_folder(
+    base: &Path,
+    org: &[u8],
+    clients: &[u8],
+) -> (Editor, PluginLoader, PathBuf) {
+    let (mut editor, loader) = editor_with_both(base, org, clients).await;
+    let folder = base.join("clients");
+    set(
+        &mut editor,
+        &format!("org-clients.directory={}", folder.display()),
+    );
+    (editor, loader, folder)
+}
+
+fn text_arg(text: &str) -> lattice_grammar::Args {
+    lattice_grammar::Args::List(vec![lattice_grammar::args::ArgValue::String(
+        text.to_string(),
+    )])
+}
+
+/// Wait until `path`'s text satisfies `ok`, returning the last text read.
+async fn settled_file(path: &Path, ok: impl Fn(Option<&str>) -> bool) -> Option<String> {
+    let mut text = None;
+    for _ in 0..settle_budget(300) {
+        text = std::fs::read_to_string(path).ok();
+        if ok(text.as_deref()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    text
+}
+
+fn last_message(editor: &Editor) -> String {
+    editor
+        .last_message
+        .as_ref()
+        .map(|m| m.text.clone())
+        .unwrap_or_default()
+}
+
+/// Onboarding asks for a name and writes the client's file from the
+/// skeleton, creating the folder for the first client.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn onboarding_writes_the_skeleton_and_opens_it() {
+    let Some((org, clients)) = components() else {
+        return;
+    };
+    let base = tempfile::tempdir().unwrap();
+    let (mut editor, _loader, folder) = editor_with_folder(base.path(), &org, &clients).await;
+    invoke(
+        &mut editor,
+        "org-clients-onboard",
+        lattice_grammar::Args::None,
+    )
+    .await;
+    assert_eq!(
+        editor.pending_prompt_submit_action.as_deref(),
+        Some("org-clients-onboard-submit"),
+        "the name is asked for"
+    );
+    invoke(
+        &mut editor,
+        "org-clients-onboard-submit",
+        text_arg("Acme Corp"),
+    )
+    .await;
+    let file = folder.join("acme-corp.org");
+    let text = settled_file(&file, |t| t.is_some()).await;
+    assert_eq!(
+        text.as_deref(),
+        Some("#+TITLE: Acme Corp\n#+FILETAGS: :client:\n\n* Context\n* Meetings\n* Tasks\n* Decisions\n* Notes\n")
+    );
+    let mut open = None;
+    for _ in 0..settle_budget(200) {
+        open = editor.active_document_path().map(|p| (*p).clone());
+        if open.as_deref() == Some(file.as_path()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        open.as_deref(),
+        Some(file.as_path()),
+        "the new client's file is open"
+    );
+}
+
+/// An existing client is never overwritten, and the refusal names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn onboarding_an_existing_client_refuses_and_names_it() {
+    let Some((org, clients)) = components() else {
+        return;
+    };
+    let base = tempfile::tempdir().unwrap();
+    let (mut editor, _loader, folder) = editor_with_folder(base.path(), &org, &clients).await;
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("acme.org"), "* Mine\n").unwrap();
+    invoke(&mut editor, "org-clients-onboard-submit", text_arg("ACME")).await;
+    assert_eq!(
+        std::fs::read_to_string(folder.join("acme.org")).unwrap(),
+        "* Mine\n"
+    );
+    assert!(
+        last_message(&editor).contains("acme.org"),
+        "{}",
+        last_message(&editor)
+    );
+}
+
+/// The find picker lists the clients, not the archived ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn find_lists_the_clients() {
+    let Some((org, clients)) = components() else {
+        return;
+    };
+    let base = tempfile::tempdir().unwrap();
+    let (mut editor, _loader, folder) = editor_with_folder(base.path(), &org, &clients).await;
+    std::fs::create_dir_all(folder.join("archive")).unwrap();
+    std::fs::write(folder.join("globex.org"), "").unwrap();
+    std::fs::write(folder.join("acme.org"), "").unwrap();
+    std::fs::write(folder.join("archive/initech.org"), "").unwrap();
+    invoke(&mut editor, "org-clients-find", lattice_grammar::Args::None).await;
+    assert_eq!(
+        settled_picker_rows(&mut editor).await,
+        vec!["acme", "globex"]
+    );
+}
+
+/// Archiving asks, then moves the file into `archive/`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archiving_moves_the_file_after_asking() {
+    let Some((org, clients)) = components() else {
+        return;
+    };
+    let base = tempfile::tempdir().unwrap();
+    let (mut editor, _loader, folder) = editor_with_folder(base.path(), &org, &clients).await;
+    std::fs::create_dir_all(&folder).unwrap();
+    let acme = folder.join("acme.org");
+    std::fs::write(&acme, "#+TITLE: Acme\n* Tasks\n** TODO Ship\n").unwrap();
+    let path = acme.display().to_string();
+
+    invoke(&mut editor, "org-clients-archive", text_arg(&path)).await;
+    let (question, _) = menu_rows(&editor);
+    assert!(question.contains("Archive client `acme`"), "{question}");
+    assert!(acme.exists(), "nothing moves before the answer");
+
+    invoke(
+        &mut editor,
+        "org-clients-archive-confirmed",
+        text_arg(&path),
+    )
+    .await;
+    let archived = folder.join("archive/acme.org");
+    let text = settled_file(&archived, |t| t.is_some()).await;
+    assert_eq!(
+        text.as_deref(),
+        Some("#+TITLE: Acme\n* Tasks\n** TODO Ship\n")
+    );
+    for _ in 0..settle_budget(300) {
+        if !acme.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        !acme.exists(),
+        "the original is gone once the copy is on disk"
+    );
+}
+
+/// An archived client of the same name is never overwritten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archiving_never_overwrites_an_archived_client() {
+    let Some((org, clients)) = components() else {
+        return;
+    };
+    let base = tempfile::tempdir().unwrap();
+    let (mut editor, _loader, folder) = editor_with_folder(base.path(), &org, &clients).await;
+    std::fs::create_dir_all(folder.join("archive")).unwrap();
+    let acme = folder.join("acme.org");
+    std::fs::write(&acme, "* Now\n").unwrap();
+    std::fs::write(folder.join("archive/acme.org"), "* Then\n").unwrap();
+    invoke(
+        &mut editor,
+        "org-clients-archive-confirmed",
+        text_arg(&acme.display().to_string()),
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&acme).unwrap(), "* Now\n");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("archive/acme.org")).unwrap(),
+        "* Then\n"
+    );
+    assert!(
+        last_message(&editor).contains("already exists"),
+        "{}",
+        last_message(&editor)
+    );
+}
+
+async fn settled_picker_rows(editor: &mut Editor) -> Vec<String> {
+    for _ in 0..settle_budget(200) {
+        editor.run_tick_pending();
+        let rows: Vec<String> = editor
+            .picker
+            .as_ref()
+            .filter(|p| p.transient.is_none())
+            .map(|p| p.candidates.iter().map(|c| c.raw.display.clone()).collect())
+            .unwrap_or_default();
+        if !rows.is_empty() {
+            return rows;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    Vec::new()
 }

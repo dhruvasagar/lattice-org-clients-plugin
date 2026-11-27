@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Added
+- **`:org-clients-onboard`, `:org-clients-find`, `:org-clients-archive`.**
+  Add a client from a name (its file written from a skeleton and opened),
+  open one from a picker, and move one into `archive/` after asking. Nothing
+  is ever overwritten, and archiving refuses a file with unsaved changes.
 - **The plugin.** One `.org` file per client in `org-clients.directory`
   (default `~/org/clients`, which must be inside `org.directory`). Adds the folder to org's agenda,
   a `Client` capture group with five templates that file into the client you
