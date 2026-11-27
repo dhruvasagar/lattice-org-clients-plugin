@@ -1,0 +1,36 @@
+# The integration suite: a real editor loading org and org-clients together,
+# from their built components. Its own workspace, so the component's build
+# never reaches the editor crates it compiles.
+#
+# Needs both components built first:
+#   (cd .. && cargo build --release --target wasm32-wasip2)
+#   (cd ../../lattice-org-plugin && cargo build --release --target wasm32-wasip2)
+[package]
+name = "lattice-org-clients-plugin-integration"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+lattice-core = { path = "../../lattice/crates/lattice-core" }
+lattice-config = { path = "../../lattice/crates/lattice-config" }
+lattice-grammar = { path = "../../lattice/crates/lattice-grammar" }
+lattice-host = { path = "../../lattice/crates/lattice-host" }
+lattice-mode = { path = "../../lattice/crates/lattice-mode" }
+lattice-plugin-host = { path = "../../lattice/crates/lattice-plugin-host" }
+lattice-plugin-loader = { path = "../../lattice/crates/lattice-plugin-loader" }
+lattice-multibuffer = { path = "../../lattice/crates/lattice-multibuffer" }
+lattice-picker = { path = "../../lattice/crates/lattice-picker" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tempfile = "3"
+arc-swap = "1"
+
+[workspace]
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
+incremental = false

@@ -1,0 +1,9 @@
+/target
+# Written by build.rs from the `lattice-wit` dependency, so the ABI this
+# plugin targets is the pinned crate rather than the state of a folder.
+/wit
+/integration/target
+# Pins lattice's dependency graph (the integration package's path
+# dependencies are the editor's own crates), so it is seeded from lattice's
+# lock rather than committed.
+/integration/Cargo.lock
