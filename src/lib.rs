@@ -14,13 +14,14 @@
 //! Design: `docs/dev/architecture/org-clients.md` in the lattice repo.
 
 // `requires` loads org first, so org's options exist by the time this plugin
-// contributes to them. No capabilities: org reads the folder under its own
-// grant.
+// contributes to them. The write grant follows `org-clients.directory`, with
+// the same default the option has; org reads the folder under its own grant.
 lattice_plugin_sdk::manifest!(
     r#"
 id = "org-clients"
 provides = ["config", "events", "modes"]
 requires = ["org"]
+capabilities = ["fs:write:{org-clients.directory|~/org/clients}"]
 default_modes = ["org-clients-mode"]
 min_lattice = "0.10.3"
 "#
@@ -64,10 +65,12 @@ impl Guest for Component {
         let _ = config::register_option(
             "directory",
             OptionType::String,
-            "",
+            contributions::DEFAULT_FOLDER,
             "The folder your clients live in, one `.org` file per client. \
-             Blank means `clients/` under `org.directory`. Files in a \
-             subfolder (`archive/`) are not clients.",
+             Files in a subfolder (`archive/`) are not clients. It must be \
+             inside `org.directory`, which is what org can read; set this \
+             when `org.directory` is not `~/org`. The write access onboarding \
+             needs follows this option at load.",
         );
         let _ = config::register_option(
             "key",
@@ -123,10 +126,14 @@ impl Guest for Component {
 /// options. A refusal is logged and the rest still made: one option org
 /// does not accept must not cost the other two.
 fn contribute() {
-    let folder = contributions::folder(
-        &config::get_option("directory").unwrap_or_default(),
-        config::get_option("org.directory").as_deref(),
-    );
+    let folder = contributions::folder(&config::get_option("directory").unwrap_or_default());
+    if let Some(why) = contributions::outside_org(
+        &folder,
+        &config::get_option("org.directory").unwrap_or_else(|| "~/org".to_string()),
+        home().as_deref(),
+    ) {
+        logging::log(logging::Level::Warn, "org-clients", &why);
+    }
     let key = contributions::group_key(&config::get_option("key").unwrap_or_default());
     for (option, value) in [
         ("org.agenda-files", contributions::agenda_files(&folder)),
@@ -147,6 +154,11 @@ fn contribute() {
             );
         }
     }
+}
+
+/// The home directory, for comparing `~` paths.
+fn home() -> Option<String> {
+    std::env::var("HOME").ok().filter(|h| !h.is_empty())
 }
 
 fn to_wit(value: &Value) -> config::ConfigValue {

@@ -7,7 +7,7 @@ freelancers, agencies, a fractional CTO.
 A client is a `.org` file in one folder:
 
 ```
-~/org/clients/        org-clients.directory (blank: clients/ under org.directory)
+~/org/clients/        org-clients.directory
   acme.org            one client, one file
   globex.org
   archive/            finished clients; never scanned, never offered
@@ -32,11 +32,16 @@ plugin added.
 
 | option | default | what it is |
 |---|---|---|
-| `org-clients.directory` | blank | where your clients live; blank means `clients/` under `org.directory` |
+| `org-clients.directory` | `~/org/clients` | where your clients live |
 | `org-clients.key` | `e` | the client group's key in org's capture menu and agenda dispatcher |
 
-The folder must sit inside org's file access, which follows `org.directory`.
-The default does.
+**The folder must be inside `org.directory`**, because that is what org can
+read. The default is inside org's default. If your `org.directory` is
+somewhere else, set `org-clients.directory` too (`~/notes/clients` for
+`org.directory = "~/notes"`); when the two disagree, `*messages*` says so.
+The plugin's own write access, which onboarding uses, follows
+`org-clients.directory` when lattice loads it, so restart lattice (or
+`:plugin-reload org-clients`) after changing it.
 
 ## Building
 

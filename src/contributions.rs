@@ -11,18 +11,38 @@ use std::collections::BTreeMap;
 
 use lattice_plugin_sdk::shape::Value;
 
-/// The folder clients live in: `org-clients.directory` when set, else
-/// `clients/` under org's directory (`~/org` when that is unset too).
-pub fn folder(configured: &str, org_directory: Option<&str>) -> String {
-    let configured = configured.trim();
-    if !configured.is_empty() {
-        return trim_slash(configured);
+/// The default folder, and the default of the write grant that follows
+/// `org-clients.directory`.
+pub const DEFAULT_FOLDER: &str = "~/org/clients";
+
+/// The folder clients live in: `org-clients.directory`, `~/org/clients`
+/// when blank.
+pub fn folder(configured: &str) -> String {
+    match configured.trim() {
+        "" => DEFAULT_FOLDER.to_string(),
+        path => trim_slash(path),
     }
-    let org = org_directory
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-        .unwrap_or("~/org");
-    format!("{}/clients", trim_slash(org))
+}
+
+/// Why org cannot scan `folder`, when it is not inside `org_directory`.
+///
+/// Org reads the folder under its own grant, which follows `org.directory`,
+/// so a folder outside it is contributed but never scanned. Said once, at
+/// contribution time, so the agenda's silence has an explanation.
+pub fn outside_org(folder: &str, org_directory: &str, home: Option<&str>) -> Option<String> {
+    let expand = |p: &str| match (p.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) => format!("{}{rest}", home.trim_end_matches('/')),
+        _ => p.to_string(),
+    };
+    let org = trim_slash(&expand(org_directory.trim()));
+    let inside = trim_slash(&expand(folder));
+    let within = inside == org || inside.starts_with(&format!("{org}/"));
+    (!within).then(|| {
+        format!(
+            "the clients folder `{folder}` is outside `org.directory` (`{org_directory}`), \
+             so org cannot scan it; set `org-clients.directory` to a folder inside it"
+        )
+    })
 }
 
 fn trim_slash(path: &str) -> String {
@@ -155,11 +175,24 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_defaults_under_orgs_directory() {
-        assert_eq!(folder("", Some("~/notes/")), "~/notes/clients");
-        assert_eq!(folder("  ", None), "~/org/clients");
-        assert_eq!(folder("", Some("")), "~/org/clients");
-        assert_eq!(folder("~/work/clients/", Some("~/notes")), "~/work/clients");
+    fn the_folder_defaults_to_org_clients() {
+        assert_eq!(folder(""), "~/org/clients");
+        assert_eq!(folder("  "), "~/org/clients");
+        assert_eq!(folder("~/notes/clients/"), "~/notes/clients");
+    }
+
+    #[test]
+    fn a_folder_outside_orgs_directory_is_named() {
+        let home = Some("/home/u");
+        assert_eq!(outside_org("~/org/clients", "~/org", home), None);
+        assert_eq!(outside_org("/home/u/org/clients", "~/org/", home), None);
+        assert_eq!(outside_org("~/org", "~/org", home), None);
+        assert!(
+            outside_org("~/org-clients", "~/org", home).is_some(),
+            "a prefix is not a parent"
+        );
+        let why = outside_org("~/org/clients", "~/notes", home).unwrap();
+        assert!(why.contains("org-clients.directory"), "{why}");
     }
 
     #[test]

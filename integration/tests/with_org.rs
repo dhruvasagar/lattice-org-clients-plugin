@@ -99,6 +99,8 @@ fn loader_over_editor(editor: &Editor, base: &Path) -> PluginLoader {
 }
 
 /// An editor with org and org-clients loaded, `org.directory` at `base`.
+/// The clients folder stays at its default; a test that scans one sets
+/// `org-clients.directory` under `base`.
 /// The loader is returned too: dropping it would unload both.
 async fn editor_with_both(base: &Path, org: &[u8], clients: &[u8]) -> (Editor, PluginLoader) {
     lattice_plugin_loader::disable_autoload();
@@ -196,7 +198,7 @@ async fn apply(editor: &mut Editor, out: lattice_host::dispatch::DispatchOutcome
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_folder_is_contributed_under_orgs_directory() {
+async fn the_three_contributions_are_made_at_load() {
     let Some((org, clients)) = components() else {
         return;
     };
@@ -216,6 +218,11 @@ async fn the_folder_is_contributed_under_orgs_directory() {
             "org-clients contributes to `{option}`"
         );
     }
+    assert_eq!(
+        contributed_folder(&editor).as_deref(),
+        Some("~/org/clients"),
+        "the default folder"
+    );
 }
 
 /// The folder follows `org-clients.directory`: a change remakes every
@@ -263,8 +270,10 @@ async fn a_client_file_is_in_the_ordinary_agenda() {
         &mut editor,
         &format!("org.agenda-files={}", notes.display()),
     );
-    // The contribution follows `org.directory`, which the fixture set after
-    // load; wait for it to land under `base`.
+    set(
+        &mut editor,
+        &format!("org-clients.directory={}", folder.display()),
+    );
     let want = folder.display().to_string();
     for _ in 0..settle_budget(200) {
         if contributed_folder(&editor).as_deref() == Some(want.as_str()) {
