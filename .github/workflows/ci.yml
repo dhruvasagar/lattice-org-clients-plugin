@@ -1,0 +1,209 @@
+# Continuous integration for lattice-org-clients-plugin.
+#
+# What each job gates, and why it exists:
+#
+# 1. **`component` — builds from a bare clone.** The command the plugin
+#    manager runs on a source install, `cargo build --release --target
+#    wasm32-wasip2`, with no lattice checkout anywhere. That absence is the
+#    guard: a path dependency (or a `[patch]` to one) in the component's
+#    manifest fails here, on the same command a user would run.
+#
+# 2. **`integration` — the tests, which need a real editor AND org.** They boot
+#    an editor and load org and this component together through the loader, so
+#    this job checks out lattice and lattice-org-plugin as SIBLINGS, the layout
+#    `integration/Cargo.toml`'s path dependencies and the tests' `ORG_WASM`
+#    expect. Both are `main`, deliberately: "org-clients still works on org and
+#    the editor as they are today" is the signal worth having, and when either
+#    moves, this job is where you find out.
+#
+#    Both components are built FIRST. Every test skips when an artefact is
+#    absent rather than failing, so running them without that step reports
+#    green while testing nothing; the run is checked for skips.
+#
+# 3. **`fmt` / `clippy`.** Cheap; clippy runs on the component only.
+#    `rustflags: ""` because `actions-rust-lang/setup-rust-toolchain@v1`
+#    defaults to `-D warnings`, which turns a toolchain bump's new stylistic
+#    lints into a failed build.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # `release.yml` runs this against the tagged commit and releases only if it
+  # passes. (No concurrency group here; if one is added, key it with a fixed
+  # prefix — called from the release, `github.workflow` is the CALLER's name,
+  # and a group shared with the caller deadlocks.)
+  #
+  # So the release commit's own push to main runs nothing: `release.sh`'s push
+  # sends it and its tag together, and the tag's run is the one that gates.
+  # Every job carries the `if:` that says so. It tests the ref as well as the
+  # message because a called workflow sees its CALLER's context — the tag push
+  # carries the same head commit, and must still run.
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  component:
+    name: component (${{ matrix.os }})
+    if: "${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'chore(release): v')) }}"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      # No `lattice` checkout anywhere in this job. See the header.
+      - uses: actions/checkout@v4
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo build --release --target wasm32-wasip2
+        run: cargo build --release --target wasm32-wasip2
+
+      - name: The component exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          component=target/wasm32-wasip2/release/lattice_org_clients_plugin.wasm
+          test -f "$component" || { echo "::error::$component was not produced"; exit 1; }
+          echo "component: $(wc -c < "$component") bytes"
+
+      # The component's own units (slugs, paths, the contributed values). They
+      # compile for the HOST, not wasm32.
+      - name: cargo test (component, host)
+        run: cargo test
+
+      - name: The generated wit/ came from the published crate
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=$(find wit -name '*.wit' | wc -l | tr -d ' ')
+          echo "wit/ contains $count files"
+          [ "$count" -gt 0 ] || { echo "::error::wit/ is empty"; exit 1; }
+
+  fmt:
+    name: fmt
+    if: "${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'chore(release): v')) }}"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+      - name: cargo fmt --check (component)
+        run: cargo fmt --check
+
+      # rustfmt directly, NOT `cargo fmt`, for the integration package:
+      # `cargo fmt` resolves the dependency graph first, including the
+      # `../../lattice/...` path dependencies this job does not check out.
+      - name: rustfmt --check (integration)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2046
+          rustfmt --check --edition 2021 \
+            $(find integration/src integration/tests -maxdepth 1 -name '*.rs')
+
+  clippy:
+    name: clippy
+    if: "${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'chore(release): v')) }}"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo clippy --target wasm32-wasip2
+        run: cargo clippy --release --target wasm32-wasip2 --all-targets
+
+  integration:
+    name: integration tests
+    if: "${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'chore(release): v')) }}"
+    runs-on: ubuntu-latest
+    steps:
+      # The sibling layout the integration package expects:
+      #
+      #   <workspace>/lattice-org-clients-plugin
+      #   <workspace>/lattice-org-plugin
+      #   <workspace>/lattice
+      - uses: actions/checkout@v4
+        with:
+          path: lattice-org-clients-plugin
+
+      - uses: actions/checkout@v4
+        with:
+          repository: dhruvasagar/lattice-org-plugin
+          path: lattice-org-plugin
+
+      - uses: actions/checkout@v4
+        with:
+          repository: dhruvasagar/lattice
+          path: lattice
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            lattice-org-clients-plugin
+            lattice-org-plugin
+            lattice-org-clients-plugin/integration
+
+      - name: Build org
+        working-directory: lattice-org-plugin
+        run: cargo build --release --target wasm32-wasip2
+
+      # Org's build.rs writes an empty grammar rather than failing when the
+      # tree-sitter build does not work, and a grammar-less org would make the
+      # agenda tests here fail for a reason that is not this plugin's.
+      - name: Org's grammar is not a placeholder
+        working-directory: lattice-org-plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          g=$(find target/wasm32-wasip2/release/build -name grammar.wasm | head -1)
+          [ -n "$g" ] || { echo "::error::org built no grammar.wasm"; exit 1; }
+          size=$(wc -c < "$g")
+          echo "grammar: $size bytes"
+          [ "$size" -ge 100000 ] || { echo "::error::org's grammar.wasm is a placeholder ($size bytes)"; exit 1; }
+
+      - name: Build org-clients
+        working-directory: lattice-org-clients-plugin
+        run: cargo build --release --target wasm32-wasip2
+
+      # The integration package's lock is not committed: its graph is
+      # lattice's, through the path dependencies. Seeding it from the lattice
+      # checkout builds the editor's crates at the versions lattice pins.
+      - name: Seed the integration lock from lattice's
+        working-directory: lattice-org-clients-plugin/integration
+        run: cp ../../lattice/Cargo.lock Cargo.lock
+
+      - name: cargo test
+        working-directory: lattice-org-clients-plugin/integration
+        shell: bash
+        run: |
+          set -uo pipefail
+          cargo test -- --test-threads=1 --nocapture 2>&1 | tee test.log
+          status=${PIPESTATUS[0]}
+          [ "$status" -eq 0 ] || exit "$status"
+
+          # Every test returns early with this line when a component is
+          # missing, so a path or layout mistake would leave the suite green
+          # while exercising nothing.
+          if grep -q "skipping: component not built" test.log; then
+            echo "::error::a test skipped because it could not find a component — the suite passed without testing anything"
+            exit 1
+          fi
+          echo "no skips"

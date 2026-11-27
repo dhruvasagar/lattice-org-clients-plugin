@@ -1,0 +1,30 @@
+# Publish each release as a ready-built component, for users who install
+# org-clients with `require_release` or a `[plugins.org-clients]` table
+# instead of building it.
+#
+# `scripts/release.sh` tags; pushing the tag runs this. lattice's reusable
+# workflow checks the tag is the crate version, builds with lattice's
+# `scripts/build-plugin.sh`, and attaches `org-clients-<version>-api<M>.<m>.wasm`
+# and its `.sha256` to a GitHub release whose notes are the tag's message —
+# the CHANGELOG section `release.sh` promoted.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  # A release goes out green or not at all: CI runs here, against the tagged
+  # commit, and the release waits for it.
+  ci:
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  release:
+    needs: ci
+    uses: dhruvasagar/lattice/.github/workflows/plugin-release.yml@main
+    permissions:
+      contents: write
+    # DISCORD_ANNOUNCE_WEBHOOK: the release is announced in the lattice
+    # Discord's announcement channel once it is published.
+    secrets: inherit

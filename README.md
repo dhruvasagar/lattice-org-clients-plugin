@@ -4,6 +4,11 @@ One org file per client, on [lattice](https://github.com/dhruvasagar/lattice)'s
 org plugin. For anyone who keeps several clients' work in org: consultants,
 freelancers, agencies, a fractional CTO.
 
+| | |
+|---|---|
+| Version | `v0.1.0` · see [`CHANGELOG.md`](CHANGELOG.md) for what each release changed and the plugin API it builds against |
+| Needs | [lattice](https://github.com/dhruvasagar/lattice) later than 0.10.5, and the [org plugin](https://github.com/dhruvasagar/lattice-org-plugin) |
+
 A client is a `.org` file in one folder:
 
 ```
@@ -82,9 +87,58 @@ The plugin's own write access, which onboarding uses, follows
 
 ## Installing
 
-Requires the org plugin (`requires = ["org"]`): load both, in any order, from
-`init.rs` or `lattice.toml`. Without org this plugin waits, and `:plugins`
-says what it is waiting for.
+Needs **a lattice release later than 0.10.5** and **the org plugin**. This
+plugin declares `requires = ["org"]`, so install both, in any order: until org
+is loaded, org-clients waits, `:plugins` says what it is waiting for, and it
+loads as soon as org does. If org fails to load, org-clients stays out too.
+
+Each `vX.Y.Z` tag is published as a ready-built release.
+
+### In `lattice.toml`
+
+```toml
+[plugins.org]
+release = "dhruvasagar/lattice-org-plugin"
+
+[plugins.org-clients]
+release = "dhruvasagar/lattice-org-clients-plugin"
+# version = "v…"     # optional: stay on one release tag
+```
+
+Then `:reload-config`, or restart lattice. The mode turns itself on in every
+buffer, so there is nothing to enable.
+
+### From `init.rs` — the released build
+
+In `register_plugins`, beside org's:
+
+```rust
+plugin_manager::require_release(&ReleaseSpec {
+    name: "org-clients".to_string(),
+    repo: "dhruvasagar/lattice-org-clients-plugin".to_string(),
+    // A release tag. `None` takes the newest release built for your editor.
+    version: Some("v0.1.0".to_string()),
+    sha256: None,
+    enable_mode: None,
+});
+```
+
+### From source — `require` it
+
+Needs Rust and the `wasm32-wasip2` target; there is no C in this plugin.
+
+```rust
+plugin_manager::require(&PluginSpec {
+    name: "org-clients".to_string(),
+    source: PluginSource::Git(GitSource {
+        url: "https://github.com/dhruvasagar/lattice-org-clients-plugin".to_string(),
+        // A release tag; `None` tracks the default branch.
+        rev: Some("v0.1.0".to_string()),
+    }),
+    enable_mode: None,
+    pinned: false,
+});
+```
 
 ## Building
 
@@ -100,6 +154,29 @@ needs both built and a lattice checkout beside this one:
 cp ../lattice/Cargo.lock integration/
 (cd integration && cargo test)
 ```
+
+## Releasing
+
+A release is a commit and a `vX.Y.Z` tag. Pushing the tag runs
+`.github/workflows/release.yml`: CI against the tagged commit, then lattice's
+reusable `plugin-release.yml`, which checks the tag is the crate version,
+builds the component, publishes a GitHub release (the tag message as its
+notes) carrying `org-clients-<version>-api<M>.<m>.wasm` and its `.sha256`,
+and announces it on Discord.
+
+```sh
+scripts/release.sh                 # the current version and what each bump gives
+scripts/release.sh minor --dry-run # every step, nothing changed
+scripts/release.sh minor           # bump, promote the changelog, commit, tag
+git push origin main && git push origin vX.Y.Z
+```
+
+Write what changed under `## Unreleased` in `CHANGELOG.md` as it lands; the
+script retitles it with the version and date, records the plugin API the
+release builds against, and uses it as the tag message. It bumps
+`Cargo.toml`, `Cargo.lock` and this README's `| Version |` row and `rev:` /
+`version:` pins, and stops before pushing. The first release tags the version
+the crate already carries: `scripts/release.sh 0.1.0`.
 
 Design: [`org-clients.md`](https://github.com/dhruvasagar/lattice/blob/main/docs/dev/architecture/org-clients.md)
 in the lattice tree.

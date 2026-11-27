@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Build
+- **CI and releases**, as org has them: the component builds from a bare
+  clone on Linux and macOS, the integration suite runs against lattice and
+  org `main` and fails on a skipped test, and a `vX.Y.Z` tag publishes a
+  ready-built release, gated on CI and announced on Discord
+  (`scripts/release.sh` cuts it).
+
 ### Added
 - **`<leader>e`, the clients menu.** Find, dashboard, capture, onboard and
   archive under one key, its title naming this buffer's client. `:help

@@ -27,14 +27,22 @@ fn component_cache() -> PathBuf {
 }
 
 /// Both components, or `None` (the test skips) when either is not built.
+///
+/// The skip says so on stderr, in words CI looks for: a suite that skipped
+/// every test is green and has tested nothing.
 fn components() -> Option<(Vec<u8>, Vec<u8>)> {
-    let org = std::fs::read(ORG_WASM).ok()?;
-    let clients = std::fs::read(CLIENTS_WASM).ok()?;
-    Some((org, clients))
+    let read = |path: &str| {
+        let bytes = std::fs::read(path).ok();
+        if bytes.is_none() {
+            eprintln!("skipping: component not built: {path}");
+        }
+        bytes
+    };
+    Some((read(ORG_WASM)?, read(CLIENTS_WASM)?))
 }
 
-/// Org under a manifest of the test's own (its real one asks for grants on
-/// the user's directories), and org-clients under its real, embedded one.
+/// Both plugins, each under its real manifest with its grant moved into the
+/// test's directory.
 fn write_plugins(dir: &Path, org: &[u8], clients: &[u8], grant: &Path) {
     // Org reads the test's directory; org-clients writes into it. The real
     // grants follow options that default into the home directory of whoever
