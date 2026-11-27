@@ -794,3 +794,19 @@ fn all_menu_rows(editor: &Editor) -> (String, Vec<(String, String)>) {
         .collect();
     (spec.title.clone(), rows)
 }
+
+/// Org's agenda dispatcher gains the Client dashboard as one row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_agenda_dispatcher_has_a_client_row() {
+    let Some((org, clients)) = components() else {
+        return;
+    };
+    let base = tempfile::tempdir().unwrap();
+    let (mut editor, _loader, _folder) = editor_with_folder(base.path(), &org, &clients).await;
+    invoke(&mut editor, "org-agenda-menu", lattice_grammar::Args::None).await;
+    let (_, rows) = all_menu_rows(&editor);
+    assert!(
+        rows.contains(&("e".to_string(), "Client".to_string())),
+        "{rows:?}"
+    );
+}
