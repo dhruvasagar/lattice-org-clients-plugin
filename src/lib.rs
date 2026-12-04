@@ -23,7 +23,7 @@ provides = ["config", "events", "modes", "grammar", "picker-source", "transient-
 requires = ["org"]
 capabilities = ["fs:write:{org-clients.directory|~/org/clients}"]
 default_modes = ["org-clients-mode"]
-min_lattice = "0.10.6"
+min_lattice = "0.10.10"
 "#
 );
 
@@ -31,14 +31,14 @@ wit_bindgen::generate!({
     inline: r#"
         package lattice:org-clients-plugin@0.1.0;
         world org-clients-plugin {
-            include lattice:plugin-host/config-plugin@0.7.0;
-            include lattice:plugin-host/events-plugin@0.7.0;
-            include lattice:plugin-host/modes-plugin@0.7.0;
-            include lattice:plugin-host/grammar-plugin@0.7.0;
-            include lattice:plugin-host/picker-source-plugin@0.7.0;
-            include lattice:plugin-host/transient-source-plugin@0.7.0;
-            include lattice:plugin-host/help-plugin@0.7.0;
-            import lattice:plugin-host/ui@0.7.0;
+            include lattice:plugin-host/config-plugin@0.8.0;
+            include lattice:plugin-host/events-plugin@0.8.0;
+            include lattice:plugin-host/modes-plugin@0.8.0;
+            include lattice:plugin-host/grammar-plugin@0.8.0;
+            include lattice:plugin-host/picker-source-plugin@0.8.0;
+            include lattice:plugin-host/transient-source-plugin@0.8.0;
+            include lattice:plugin-host/help-plugin@0.8.0;
+            import lattice:plugin-host/ui@0.8.0;
         }
     "#,
     path: "wit",
@@ -256,6 +256,8 @@ impl GrammarCallbacks for Component {
                 initial: String::new(),
                 on_submit_action: "org-clients-onboard-submit".to_string(),
                 buffer_name: None,
+                // A new client's name: nothing to complete it from.
+                completion: None,
             })],
             ONBOARD_SUBMIT => onboard(&folder, &first_arg(&ctx.args).unwrap_or_default()),
             FIND => vec![find_picker(doc.path(), None)],

@@ -7,7 +7,7 @@ freelancers, agencies, a fractional CTO.
 | | |
 |---|---|
 | Version | `v0.1.1` · see [`CHANGELOG.md`](CHANGELOG.md) for what each release changed and the plugin API it builds against |
-| Needs | [lattice](https://github.com/dhruvasagar/lattice) 0.10.6 or later, and the [org plugin](https://github.com/dhruvasagar/lattice-org-plugin) |
+| Needs | [lattice](https://github.com/dhruvasagar/lattice) 0.10.10 or later, and the [org plugin](https://github.com/dhruvasagar/lattice-org-plugin) |
 
 A client is a `.org` file in one folder:
 
@@ -87,7 +87,7 @@ The plugin's own write access, which onboarding uses, follows
 
 ## Installing
 
-Needs **lattice 0.10.6 or later** and **the org plugin**. This
+Needs **lattice 0.10.10 or later** and **the org plugin**. This
 plugin declares `requires = ["org"]`, so install both, in any order: until org
 is loaded, org-clients waits, `:plugins` says what it is waiting for, and it
 loads as soon as org does. If org fails to load, org-clients stays out too.

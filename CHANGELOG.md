@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Builds against `lattice:plugin-host@0.8.x` (lattice-wit 0.8.0).
+
+### Build
+- **Built against plugin API 0.8.0**, from crates.io; needs lattice 0.10.10
+  or later. An older editor refuses the plugin and says the version it needs.
+
 ## 0.1.1 — 2026-11-27
 
 Builds against `lattice:plugin-host@0.7.x` (lattice-wit 0.7.1).

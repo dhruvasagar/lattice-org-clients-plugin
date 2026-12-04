@@ -10,11 +10,11 @@ crate-type = ["cdylib"]
 [dependencies]
 wit-bindgen = "0.58"
 # `manifest!` and the shape types a contributed value is built from.
-lattice-plugin-sdk = "0.7.1"
+lattice-plugin-sdk = "0.8.0"
 
 [build-dependencies]
 # The lattice plugin API, written into `wit/` by build.rs.
-lattice-wit = "0.7.1"
+lattice-wit = "0.8.0"
 
 [profile.release]
 opt-level = "s"

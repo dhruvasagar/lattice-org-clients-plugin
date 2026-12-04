@@ -260,8 +260,15 @@ async fn apply(editor: &mut Editor, out: lattice_host::dispatch::DispatchOutcome
                 initial,
                 on_submit_action,
                 buffer_name,
+                completion,
             } => {
-                editor.open_prompt_line(prompt, initial, on_submit_action, buffer_name);
+                editor.open_prompt_line(
+                    prompt,
+                    initial,
+                    on_submit_action,
+                    buffer_name,
+                    completion.map(|c| *c),
+                );
             }
             lattice_grammar::Effect::OpenBuffer { path, force } => {
                 let _ = editor.do_edit(path, force);
