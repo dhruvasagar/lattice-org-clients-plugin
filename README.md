@@ -6,7 +6,7 @@ freelancers, agencies, a fractional CTO.
 
 | | |
 |---|---|
-| Version | `v0.1.2` · see [`CHANGELOG.md`](CHANGELOG.md) for what each release changed and the plugin API it builds against |
+| Version | `v0.1.3` · see [`CHANGELOG.md`](CHANGELOG.md) for what each release changed and the plugin API it builds against |
 | Needs | [lattice](https://github.com/dhruvasagar/lattice) 0.10.12 or later, and the [org plugin](https://github.com/dhruvasagar/lattice-org-plugin) |
 
 A client is a `.org` file in one folder:
@@ -117,7 +117,7 @@ plugin_manager::require_release(&ReleaseSpec {
     name: "org-clients".to_string(),
     repo: "dhruvasagar/lattice-org-clients-plugin".to_string(),
     // A release tag. `None` takes the newest release built for your editor.
-    version: Some("v0.1.2".to_string()),
+    version: Some("v0.1.3".to_string()),
     sha256: None,
     enable_mode: None,
 });
@@ -133,7 +133,7 @@ plugin_manager::require(&PluginSpec {
     source: PluginSource::Git(GitSource {
         url: "https://github.com/dhruvasagar/lattice-org-clients-plugin".to_string(),
         // A release tag; `None` tracks the default branch.
-        rev: Some("v0.1.2".to_string()),
+        rev: Some("v0.1.3".to_string()),
     }),
     enable_mode: None,
     pinned: false,
