@@ -16,7 +16,12 @@
 // `requires` loads org first, so org's options exist by the time this plugin
 // contributes to them. The write grant follows `org-clients.directory`, with
 // the same default the option has; org reads the folder under its own grant.
-lattice_plugin_sdk::manifest!(
+// `version` is the crate's own, so `:plugins` shows the release that is
+// installed and a bump in Cargo.toml is the only place it changes.
+lattice_plugin_sdk::manifest!(concat!(
+    "version = \"",
+    env!("CARGO_PKG_VERSION"),
+    "\"\n",
     r#"
 id = "org-clients"
 provides = ["config", "events", "modes", "grammar", "picker-source", "transient-source", "help"]
@@ -25,7 +30,7 @@ capabilities = ["fs:write:{org-clients.directory|~/org/clients}"]
 default_modes = ["org-clients-mode"]
 min_lattice = "0.10.12"
 "#
-);
+));
 
 wit_bindgen::generate!({
     inline: r#"
@@ -738,3 +743,15 @@ fn to_wit(value: &Value) -> config::ConfigValue {
 }
 
 export!(Component);
+
+#[cfg(test)]
+mod manifest_version {
+    /// `:plugins` reads the installed release from the manifest, so the
+    /// embedded text must carry the crate's version, as its first line.
+    #[test]
+    fn the_manifest_names_the_crates_version() {
+        let text = std::str::from_utf8(&crate::LATTICE_MANIFEST).expect("the manifest is UTF-8");
+        let want = format!("version = \"{}\"\n", env!("CARGO_PKG_VERSION"));
+        assert!(text.starts_with(&want), "{text}");
+    }
+}
