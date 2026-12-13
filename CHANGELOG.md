@@ -6,7 +6,11 @@
 - **`:plugins` shows which org-clients release is installed.** The manifest
   now carries `version`, filled from `Cargo.toml`, and lattice's `:plugins`
   shows it in its VERSION column. An editor that does not read the key
-  ignores it, so the minimum lattice is unchanged.
+  ignores it.
+
+### Build
+- **Built against plugin API 0.10.0**, from crates.io; needs lattice 0.10.13
+  or later. An older editor refuses the plugin and says the version it needs.
 
 ## 0.1.3 — 2026-12-10
 
