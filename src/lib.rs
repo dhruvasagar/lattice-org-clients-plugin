@@ -28,7 +28,7 @@ provides = ["config", "events", "modes", "grammar", "picker-source", "transient-
 requires = ["org"]
 capabilities = ["fs:write:{org-clients.directory|~/org/clients}"]
 default_modes = ["org-clients-mode"]
-min_lattice = "0.10.14"
+min_lattice = "0.10.16"
 "#
 ));
 
@@ -36,14 +36,14 @@ wit_bindgen::generate!({
     inline: r#"
         package lattice:org-clients-plugin@0.1.0;
         world org-clients-plugin {
-            include lattice:plugin-host/config-plugin@0.11.0;
-            include lattice:plugin-host/events-plugin@0.11.0;
-            include lattice:plugin-host/modes-plugin@0.11.0;
-            include lattice:plugin-host/grammar-plugin@0.11.0;
-            include lattice:plugin-host/picker-source-plugin@0.11.0;
-            include lattice:plugin-host/transient-source-plugin@0.11.0;
-            include lattice:plugin-host/help-plugin@0.11.0;
-            import lattice:plugin-host/ui@0.11.0;
+            include lattice:plugin-host/config-plugin@0.12.0;
+            include lattice:plugin-host/events-plugin@0.12.0;
+            include lattice:plugin-host/modes-plugin@0.12.0;
+            include lattice:plugin-host/grammar-plugin@0.12.0;
+            include lattice:plugin-host/picker-source-plugin@0.12.0;
+            include lattice:plugin-host/transient-source-plugin@0.12.0;
+            include lattice:plugin-host/help-plugin@0.12.0;
+            import lattice:plugin-host/ui@0.12.0;
         }
     "#,
     path: "wit",
